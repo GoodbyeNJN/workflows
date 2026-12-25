@@ -1,0 +1,77 @@
+name: Ntfy
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * 0"
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  NTFY_REPO_PATH: ntfy-android
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check Build Requirements
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./cronjobs/ntfy/checks.sh
+
+      - name: Checkout Ntfy Repository
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: binwiederhier/ntfy-android
+          ref: ${{ steps.check.outputs.NTFY_VERSION }}
+          path: ${{ env.NTFY_REPO_PATH }}
+          fetch-depth: 0
+
+      - name: Set up Java
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle caching
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Set up Android SDK
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
+      - name: Compile APK
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        id: compile
+        env:
+          NTFY_TAG: ${{ steps.check.outputs.NTFY_TAG }}
+          NTFY_APP_BASE_URL: ${{ secrets.NTFY_APP_BASE_URL }}
+          NTFY_GOOGLE_SERVICES_JSON: ${{ secrets.NTFY_GOOGLE_SERVICES_JSON }}
+          NTFY_KEYSTORE_BASE64: ${{ secrets.NTFY_KEYSTORE_BASE64 }}
+          NTFY_KEYSTORE_PASSWORD: ${{ secrets.NTFY_KEYSTORE_PASSWORD }}
+          NTFY_KEY_ALIAS: ${{ secrets.NTFY_KEY_ALIAS }}
+          NTFY_KEY_PASSWORD: ${{ secrets.NTFY_KEY_PASSWORD }}
+        run: ./cronjobs/ntfy/compile.sh
+
+      - name: Publish APK Release
+        if: steps.check.outputs.CHECK_PASSED == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.check.outputs.NTFY_TAG }}
+          files: ${{ steps.compile.outputs.SIGNED_APK_FILE }}
+          token: ${{ github.token }}
+          fail_on_unmatched_files: true
