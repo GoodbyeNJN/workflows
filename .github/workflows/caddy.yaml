@@ -9,70 +9,28 @@ permissions:
   contents: write
   packages: write
 
-env:
-  PROJECT_NAME: caddy-proxy
-  VERSION: "2.11.2"
-
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Fetch Latest Caddy Version
-        id: fetch_version
-        run: |
-          latest_tag=""
-          for i in {1..5}; do
-            echo "Debug: Attempt $i to fetch latest tag"
-            latest_tag=$(curl -s -f https://api.github.com/repos/caddyserver/caddy/releases/latest | jq -r '.tag_name')
-            if [ -n "$latest_tag" ]; then
-              echo "Debug: Successfully fetched latest tag: $latest_tag"
-              break
-            fi
-
-            echo "Debug: Failed to fetch latest tag on attempt $i, retrying..."
-            sleep 1
-          done
-          if [ -z "$latest_tag" ]; then
-            echo "Error: Failed to fetch the latest tag after 5 attempts."
-            exit 1
-          fi
-
-          version=${latest_tag#v}
-          echo "VERSION=$version" >> $GITHUB_ENV
-
-      - name: Check Registry for Existing Image
-        id: check_registry
-        run: |
-          IMAGE_NAME="ghcr.io/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}"
-          TAG="${{ env.VERSION }}"
-          FULL_IMAGE="$IMAGE_NAME:$TAG"
-
-          echo "Debug: Target image is $FULL_IMAGE"
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "Status: Manual trigger detected. Forcing build and push."
-            echo "should_build=true" >> $GITHUB_OUTPUT
-          elif docker manifest inspect "$FULL_IMAGE" > /dev/null 2>&1; then
-            echo "Status: Image $FULL_IMAGE already exists. Skipping build."
-            echo "should_build=false" >> $GITHUB_OUTPUT
-          else
-            echo "Status: Image $FULL_IMAGE not found. Proceeding with build."
-            echo "should_build=true" >> $GITHUB_OUTPUT
-          fi
-
       - name: Checkout Repository
-        if: steps.check_registry.outputs.should_build == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
+      - name: Check Build Requirements
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./cronjobs/caddy/checks.sh
+
       - name: Setup Docker Buildx
-        if: steps.check_registry.outputs.should_build == 'true'
+        if: steps.check.outputs.CHECK_PASSED == 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
-        if: steps.check_registry.outputs.should_build == 'true'
+        if: steps.check.outputs.CHECK_PASSED == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -80,26 +38,25 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate Docker Metadata
-        if: steps.check_registry.outputs.should_build == 'true'
+        if: steps.check.outputs.CHECK_PASSED == 'true'
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: |
-            ghcr.io/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}
+            ${{ steps.check.outputs.CADDY_IMAGE_NAME }}
           tags: |
             type=raw,value=latest
-            type=raw,value=${{ env.VERSION }}
+            type=raw,value=${{ steps.check.outputs.CADDY_VERSION }}
 
       - name: Build and Push Image
-        if: steps.check_registry.outputs.should_build == 'true'
+        if: steps.check.outputs.CHECK_PASSED == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: ./
-          file: ./Dockerfile.caddy
+          context: ./cronjobs/caddy
           push: true
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            CADDY_VERSION=${{ env.VERSION }}
+            CADDY_VERSION=${{ steps.check.outputs.CADDY_VERSION }}
